@@ -20,6 +20,8 @@ struct TestWire {
     corrupt_next_record: bool,
     capture: Option<(Vec<u8>, Vec<usize>)>,
     writes_before_failure: Option<usize>,
+    next_read_error: Option<io::ErrorKind>,
+    next_write_error: Option<io::ErrorKind>,
 }
 
 impl TestWire {
@@ -29,18 +31,26 @@ impl TestWire {
             corrupt_next_record: false,
             capture: None,
             writes_before_failure: None,
+            next_read_error: None,
+            next_write_error: None,
         }
     }
 }
 
 impl Read for TestWire {
     fn read(&mut self, bytes: &mut [u8]) -> io::Result<usize> {
+        if let Some(error) = self.next_read_error.take() {
+            return Err(error.into());
+        }
         self.stream.read(bytes)
     }
 }
 
 impl Write for TestWire {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        if let Some(error) = self.next_write_error.take() {
+            return Err(error.into());
+        }
         if self.writes_before_failure == Some(0) {
             return Err(io::ErrorKind::ConnectionAborted.into());
         }
@@ -408,5 +418,55 @@ fn eight_independent_channels_exchange_ordered_bytes() {
         for peer in peers {
             peer.join().unwrap();
         }
+    });
+}
+
+#[test]
+fn empty_reads_leave_the_underlying_stream_untouched() {
+    let key = make_server_key().unwrap();
+    let (client, server) = pair();
+    let config = test_config(FragmentMode::Legacy);
+    std::thread::scope(|scope| {
+        let peer = scope.spawn(|| {
+            let mut link = accept(server, &key, config).unwrap();
+            let mut byte = [0];
+            link.read_exact(&mut byte).unwrap();
+            assert_eq!(&byte, b"x");
+        });
+        let mut link = connect(TestWire::new(client), |_| Ok(()), config).unwrap();
+        link.io_mut().next_read_error = Some(io::ErrorKind::TimedOut);
+        assert_eq!(link.read(&mut []).unwrap(), 0);
+        assert_eq!(
+            link.io_mut().next_read_error.take(),
+            Some(io::ErrorKind::TimedOut)
+        );
+        link.write_all(b"x").unwrap();
+        peer.join().unwrap();
+    });
+}
+
+#[test]
+fn interrupted_reads_and_writes_do_not_rupture_the_stream() {
+    let key = make_server_key().unwrap();
+    let (client, server) = pair();
+    let config = test_config(FragmentMode::Large);
+    std::thread::scope(|scope| {
+        let peer = scope.spawn(|| {
+            let mut link = accept(TestWire::new(server), &key, config).unwrap();
+            link.io_mut().next_read_error = Some(io::ErrorKind::Interrupted);
+            let mut message = [0; 4];
+            link.read_exact(&mut message).unwrap();
+            assert_eq!(&message, b"ping");
+            link.io_mut().next_write_error = Some(io::ErrorKind::Interrupted);
+            link.write_all(b"pong").unwrap();
+        });
+        let mut link = connect(TestWire::new(client), |_| Ok(()), config).unwrap();
+        link.io_mut().next_write_error = Some(io::ErrorKind::Interrupted);
+        link.write_all(b"ping").unwrap();
+        link.io_mut().next_read_error = Some(io::ErrorKind::Interrupted);
+        let mut reply = [0; 4];
+        link.read_exact(&mut reply).unwrap();
+        assert_eq!(&reply, b"pong");
+        peer.join().unwrap();
     });
 }

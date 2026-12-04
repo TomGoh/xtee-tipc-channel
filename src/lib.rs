@@ -219,6 +219,15 @@ pub fn accept<S: Read + Write>(
     )
 }
 
+fn retry_interrupted<T>(mut operation: impl FnMut() -> io::Result<T>) -> io::Result<T> {
+    loop {
+        match operation() {
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            result => return result,
+        }
+    }
+}
+
 // Recover IO classifications that the library's std::io BIO maps to generic
 // send/receive errors. This also survives failed handshakes that drop the BIO.
 struct Bio<S> {
@@ -234,7 +243,7 @@ struct Bio<S> {
 impl<S: Read + Write> Read for Bio<S> {
     fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
         self.flush_pending()
-            .and_then(|()| self.stream.read(buffer))
+            .and_then(|()| retry_interrupted(|| self.stream.read(buffer)))
             .inspect_err(|e| self.error.set(Some(e.kind())))
     }
 }
@@ -280,14 +289,10 @@ impl<S: Write> Bio<S> {
     }
 
     fn flush_group_prefix(&mut self) -> io::Result<()> {
-        let sent = loop {
-            match self.stream.write(&self.pending) {
-                Ok(0) => return Err(io::ErrorKind::WriteZero.into()),
-                Ok(count) => break count,
-                Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
-                Err(error) => return Err(error),
-            }
-        };
+        let sent = retry_interrupted(|| self.stream.write(&self.pending))?;
+        if sent == 0 {
+            return Err(io::ErrorKind::WriteZero.into());
+        }
         // Let the next TLS record fill the space freed by a partial write.
         // At a frame boundary end_send still flushes every pending byte.
         drop(self.pending.drain(..sent));
@@ -314,7 +319,8 @@ impl<S: Write> Bio<S> {
                 return Ok(count);
             }
         }
-        match self.stream.write(&buffer[..buffer.len().min(cap)])? {
+        let part = &buffer[..buffer.len().min(cap)];
+        match retry_interrupted(|| self.stream.write(part))? {
             0 => Err(io::ErrorKind::WriteZero.into()),
             count => Ok(count),
         }
@@ -329,7 +335,7 @@ impl<S: Write> Write for Bio<S> {
 
     fn flush(&mut self) -> io::Result<()> {
         self.flush_pending()?;
-        self.stream.flush()
+        retry_interrupted(|| self.stream.flush())
     }
 }
 
@@ -413,6 +419,8 @@ impl<S: Read + Write> Secure<S> {
         self.tls.io().expect("established TIPC BIO").mode
     }
 
+    /// Access transport controls such as timeouts. Use the channel's
+    /// `Read` and `Write` implementations for application data.
     pub fn io_mut(&mut self) -> &mut S {
         &mut self.bio_mut().stream
     }
@@ -459,6 +467,9 @@ impl<S: Read + Write> Secure<S> {
 
 impl<S: Read + Write> Read for Secure<S> {
     fn read(&mut self, bytes: &mut [u8]) -> io::Result<usize> {
+        if bytes.is_empty() {
+            return Ok(0);
+        }
         self.receive(|tls| tls.read(bytes))
     }
 
