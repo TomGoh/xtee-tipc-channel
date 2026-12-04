@@ -1,0 +1,45 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  RUST_VERSION: 1.95.0
+  CARGO_TERM_COLOR: always
+  CLANG_PATH: /usr/bin/clang-18
+  LIBCLANG_PATH: /usr/lib/llvm-18/lib
+
+jobs:
+  rust:
+    name: Rust checks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install native build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y build-essential cmake pkg-config clang-18 libclang-18-dev
+      - name: Install Rust
+        run: rustup toolchain install "$RUST_VERSION" --profile minimal --component rustfmt --component clippy
+      - name: Check formatting
+        run: cargo +"$RUST_VERSION" fmt --all -- --check
+      - name: Check Clippy
+        run: cargo +"$RUST_VERSION" clippy --locked --all-targets -- -D warnings
+      - name: Run unit tests and documentation examples
+        run: cargo +"$RUST_VERSION" test --locked
+      - name: Build API documentation
+        env:
+          RUSTDOCFLAGS: -D warnings
+        run: cargo +"$RUST_VERSION" doc --locked --no-deps
+      - name: Verify Cargo package
+        run: cargo +"$RUST_VERSION" package --locked
