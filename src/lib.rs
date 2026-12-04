@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! Encrypted channels over XTEE's named TIPC bridge.
-//! The caller selects the service, supplies a connected byte stream with
-//! finite I/O deadlines and verifies the peer key on the client.
+#![doc = include_str!("../README.md")]
 
 use std::cell::Cell;
 use std::io::{self, IoSlice, Read, Write};

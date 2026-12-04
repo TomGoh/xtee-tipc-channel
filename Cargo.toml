@@ -6,7 +6,7 @@ license = "Apache-2.0"
 description = "A TLS-PSK byte channel for the XTEE TIPC bridge"
 repository = "https://github.com/TomGoh/xtee-tipc-channel"
 readme = "README.md"
-include = ["Cargo.toml", "LICENSE", "README.md", "src/**"]
+include = ["Cargo.toml", "LICENSE", "README.md", "src/**", "docs/**"]
 
 [dependencies]
 mbedtls-smx = { version = "=0.13.11", default-features = false, features = ["std", "ssl"] }
